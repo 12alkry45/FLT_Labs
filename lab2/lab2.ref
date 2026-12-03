@@ -1,0 +1,437 @@
+$ENTRY Go {
+  = <Parse <EOF <Card>>>;
+}
+
+EOF {
+  e.Line 0 = e.Line;
+  e.Line = e.Line;
+}
+
+/**
+* Основная функция, применяющая все этапы и выводящая ответ
+*/
+Parse {
+  e.Tokens
+    , <GetAlphabet e.Tokens> : e.Alpha
+    , <BuildSystem (e.Alpha) <Simplify <ParseExpr e.Tokens>>> : e.Sys
+    , <SolveSystem e.Sys> : t.Result
+    = <Prout <PrintRegex t.Result>>;
+  e.Tokens 
+    = <Prout 'Syntax Error'>;
+}
+
+OneOf {
+  t.Sample e.Items-B t.Sample e.Items-E = True;
+  t.Sample e.Items = False;
+}
+
+Alphabet {
+  = 'abcdefghijklmnopqrstuvwxyz';
+}
+
+/**
+* Получение алфавитных символов регулярки для взятия производной
+*/
+GetAlphabet {
+  = ;
+  s.Char e.Rest
+    , <OneOf s.Char <Alphabet>> : True
+    = <AddUniqueChar s.Char <GetAlphabet e.Rest>>;
+  t.Other e.Rest = <GetAlphabet e.Rest>;
+}
+
+AddUniqueChar {
+  s.Char e.B s.Char e.E = e.B s.Char e.E;
+  s.Char e.Rest = s.Char e.Rest;
+}
+
+/**
+* Построение дерева c вложенными операциями
+* Balanced - проверка ПСП
+* ParseExpr - разбиение по | 
+* ParseSeq - разбиение по остальным операциям в зависимости от приоритета
+* ParseGroup - парсинг <>, которая всегда в скобках по условию
+*/
+Balanced {
+  s.Depth = <Compare s.Depth 0>;
+  s.Depth '(' e.Rest = <Balanced <+ s.Depth 1> e.Rest>;
+  s.Depth ')' e.Rest
+    , <Compare s.Depth 0> : '+'
+    = <Balanced <- s.Depth 1> e.Rest>;
+  s.Depth ')' e.Rest = '-';
+  s.Depth t.Other e.Rest = <Balanced s.Depth e.Rest>;
+}
+
+ParseExpr {
+  = ('eps');
+
+  e.Left '|' e.Right
+    , <Balanced 0 e.Left> : '0'
+    = ('|' <ParseExpr e.Left> <ParseExpr e.Right>);
+
+  e.Expr = <ParseSeq e.Expr>;
+}
+
+ParseGroup {
+  e.Left '<>' e.Right
+    , <Balanced 0 e.Left> : '0'
+    = ('^' <ParseExpr e.Left> <ParseExpr e.Right>);
+
+  e.Inner = <ParseExpr e.Inner>;
+}
+
+ParseSeq {
+  e.Init '*' '*' e.Rest = <ParseSeq e.Init '*' e.Rest>;
+  s.Char
+    , <OneOf s.Char <Alphabet>> : True
+    = ('char ' s.Char);
+
+  s.Char '*'
+    , <OneOf s.Char <Alphabet>> : True
+    = ('*' ('char ' s.Char));
+
+  '(' e.Inner ')'
+    , <Balanced 0 e.Inner> : '0'
+    = <ParseGroup e.Inner>;
+
+  '(' e.Inner ')' '*'
+    , <Balanced 0 e.Inner> : '0'
+    = ('*' <ParseGroup e.Inner>);
+
+  e.Init s.Char '*'
+    , <OneOf s.Char <Alphabet>> : True
+    , <Balanced 0 e.Init> : '0'
+    = ('+' <ParseSeq e.Init> ('*' ('char ' s.Char)));
+
+  e.Init '(' e.Inner ')' '*'
+    , <Balanced 0 e.Inner> : '0'
+    , <Balanced 0 e.Init> : '0'
+    = ('+' <ParseSeq e.Init> ('*' <ParseGroup e.Inner>));
+
+  e.Init '(' e.Inner ')'
+    , <Balanced 0 e.Inner> : '0'
+    , <Balanced 0 e.Init> : '0'
+    = ('+' <ParseSeq e.Init> <ParseGroup e.Inner>);
+
+  e.Init s.Char
+    , <OneOf s.Char <Alphabet>> : True
+    , <Balanced 0 e.Init> : '0'
+    = ('+' <ParseSeq e.Init> ('char ' s.Char));
+}
+
+/* 
+* Рекурсивное упрощение выражений с разными операциями.
+* Для * - несколько * в одну, работа c eps, empty
+* Для + - работа с eps, emtpy, перевод в правоассоциативный вид,
+*     где (+(+ a b) c) -> (+ a (+ b c)) для упрощения производной
+* Для | <> 
+*   Flatten - (| (| a b) c) -> (| a b c)
+*   EraseEmpty - X | empty = X, X <> empty = X
+*   Dedupl - X | X = X, X <> X = empty
+*   SortTerms для приведения к одному виду b|a=a|b
+*/
+Simplify {
+  ('*' t.R) = <MkIter <Simplify t.R>>;
+  ('+' t.L t.R) = <MkCat <Simplify t.L> <Simplify t.R>>;
+  ('|' e.Items) = <MkOp '|' <MapSimplify e.Items>>;
+  ('^' e.Items) = <MkOp '^' <MapSimplify e.Items>>;
+  t.Leaf = t.Leaf;
+}
+
+MapSimplify {
+  = ;
+  t.First e.Rest = <Simplify t.First> <MapSimplify e.Rest>;
+}
+
+MkIter {
+  ('empty') = ('eps');
+  ('eps') = ('eps');
+  ('*' t.R) = ('*' t.R);
+  t.R = ('*' t.R);
+}
+
+MkCat {
+  ('empty') t.R = ('empty');
+  t.L ('empty') = ('empty');
+  ('eps') t.R = t.R;
+  t.L ('eps') = t.L;
+  ('+' t.A t.B) t.C = <MkCat t.A <MkCat t.B t.C>>;
+  t.L t.R = ('+' t.L t.R);
+}
+
+/* <> | */
+MkOp {
+  s.Op e.Items
+    , <SortTerms <Dedupl s.Op <EraseEmpty <Flatten s.Op e.Items>>>> : e.Clean
+    = <WrapOp s.Op e.Clean>;
+}
+
+Flatten {
+  s.Op = ;
+  s.Op (s.Op e.Sub) e.Rest = <Flatten s.Op e.Sub> <Flatten s.Op e.Rest>;
+  s.Op t.First e.Rest = t.First <Flatten s.Op e.Rest>;
+}
+
+EraseEmpty {
+  = ;
+  ('empty') e.Rest = <EraseEmpty e.Rest>;
+  t.First e.Rest = t.First <EraseEmpty e.Rest>;
+}
+
+Dedupl {
+  '|' e.1 t.X e.2 t.X e.3 = <Dedupl '|' e.1 t.X e.2 e.3>;
+  '^' e.1 t.X e.2 t.X e.3 = <Dedupl '^' e.1 e.2 e.3>;
+  s.Op e.All = e.All;
+}
+
+WrapOp {
+  s.Op = ('empty');
+  s.Op t.Single = t.Single;
+  s.Op e.Many = (s.Op e.Many);
+}
+
+/**
+* Фукнция сортировки вставками
+* InsertTerm перебирает термы, пока не найдет меньший и вставляет
+* Cравнение происходит через сериализацию термов и сравнение как строк
+*/
+SortTerms {
+  = ;
+  t.First e.Rest = <InsertTerm t.First <SortTerms e.Rest>>;
+}
+
+InsertTerm {
+  t.X = t.X;
+  t.X t.Y e.Rest
+    , <StrLess (<TermToStr t.X>) (<TermToStr t.Y>)> : True
+    = t.X t.Y e.Rest;
+  t.X t.Y e.Rest
+    = t.Y <InsertTerm t.X e.Rest>;
+}
+
+StrLess {
+  (s.C e.1) (s.C e.2) = <StrLess (e.1) (e.2)>;
+  (s.C1 e.1) (s.C2 e.2)
+    , <Compare <Ord s.C1> <Ord s.C2>> : '-'
+    = True;
+  (s.C1 e.1) (s.C2 e.2) = False;
+  () (t.First e.2) = True;
+  (e.1) (e.2) = False;
+}
+
+TermToStr {
+  ('empty') = '0';
+  ('eps') = '1';
+  ('char ' s.C) = '2' s.C;
+  (s.Op e.Items) = s.Op '(' <MapTermToStr e.Items> ')';
+}
+
+MapTermToStr {
+  = ;
+  t.First e.Rest = <TermToStr t.First> <MapTermToStr e.Rest>;
+}
+
+/**
+* Взятие производной Брзозовского
+* HasEps - проверка наличия eps в выражении 
+* Deriv - производная Брзозовского, приведение к нужному виду
+*/
+HasEps {
+  ('eps') = 1;
+  ('*' t.R) = 1;
+  ('+' t.L t.R) = <* <HasEps t.L> <HasEps t.R>>;
+  ('|' e.Items)
+    , <CountEps e.Items> : 0
+    = 0;
+  ('|' e.Items) = 1;
+  ('^' e.Items) = <Mod <CountEps e.Items> 2>;
+  t.Other = 0;
+}
+
+CountEps {
+  = 0;
+  t.First e.Rest = <+ <HasEps t.First> <CountEps e.Rest>>;
+}
+
+Deriv {
+  s.C ('empty') = ('empty');
+  s.C ('eps') = ('empty');
+  s.C ('char ' s.C) = ('eps');
+  s.C ('char ' s.Other) = ('empty');
+
+  s.C ('*' t.R) = <MkCat <Deriv s.C t.R> ('*' t.R)>;
+  s.C ('+' t.L t.R) = <DerivCat s.C <HasEps t.L> t.L t.R>;
+  s.C (s.Op e.Items) = <MkOp s.Op <MapDeriv s.C e.Items>>;
+}
+
+DerivCat {
+  s.C 1 t.L t.R = <MkOp '|' <MkCat <Deriv s.C t.L> t.R> <Deriv s.C t.R>>;
+  s.C 0 t.L t.R = <MkCat <Deriv s.C t.L> t.R>;
+}
+
+MapDeriv {
+  s.C = ;
+  s.C t.First e.Rest = <Deriv s.C t.First> <MapDeriv s.C e.Rest>;
+}
+
+/* 
+* Построение системы уравнений через поиск в ширину
+* BuildSystem - запуск BFS, если пустота X0 = X0
+* Explore - пока очередь не пуста для какждого элемента из очереди 
+* смотрим все переходы по буквам через производные, 
+* обновление уравнений и известных состояний
+*
+* Explore (e.Alpha) (e.Queue) s.NextId (e.KnownStates) (e.Equations)
+*  e.Alpha - алфавит используемый для взятия производной
+*  e.Queue - очередь необработанных состояний (s.Id t.Expr) 
+*                                 состояние/его регулярное выражение
+*  e.NextId - следующий id для состоянии
+*  e.KnownStates - все уже открытые состояния (s.Id t.Expr)
+*                                 состояние/его регулярное выражение
+*  e.Equations - накопленные уравнения (s.Id s.HasEps e.Branches)
+*                                        X2   (eps=1): (a2)(b1)
+*  branches - переход по букве в какое-то состаояние
+*
+* StepAllChars - взятие производной по каждой букве алфавита
+* ProcessTarget - обработка полученных состояний, добавление уравнений
+*/
+BuildSystem {
+  (e.Alpha) ('empty') = (0 0);
+  (e.Alpha) t.Start = <Explore (e.Alpha) ((0 t.Start)) 1 ((0 t.Start)) ()>;
+}
+
+Explore {
+  (e.Alpha) () s.NextId (e.Known) (e.Eqs) = e.Eqs;
+  (e.Alpha) ((s.Id t.Expr) e.Queue) s.NextId (e.Known) (e.Eqs)
+    , <StepAllChars (e.Alpha) t.Expr (e.Queue) s.NextId (e.Known) ()>
+      : (e.NewQueue) s.NewNextId (e.NewKnown) (e.Branches)
+    = <Explore (e.Alpha) (e.NewQueue) s.NewNextId (e.NewKnown)
+                            (e.Eqs (s.Id <HasEps t.Expr> e.Branches))>;
+}
+
+StepAllChars {
+  () t.Expr (e.Q) s.NextId (e.Known) (e.Branches)
+    = (e.Q) s.NextId (e.Known) (e.Branches);
+
+  (s.C e.Alpha) t.Expr (e.Q) s.NextId (e.Known) (e.Branches)
+    , <Deriv s.C t.Expr> : t.NextExpr
+    = <ProcessTarget
+        s.C t.NextExpr (e.Alpha) t.Expr (e.Q) s.NextId (e.Known) (e.Branches)
+      >;
+}
+
+ProcessTarget {
+  s.C ('empty') (e.Alpha) t.Expr (e.Q) s.NextId (e.Known) (e.Branches)
+    = <StepAllChars (e.Alpha) t.Expr (e.Q) s.NextId (e.Known) (e.Branches)>;
+
+  /* in e.Known */
+  s.C t.NextExpr (e.Alpha) t.Expr (e.Q) s.NextId (e.K1 (s.Id t.NextExpr) e.K2) (e.Branches)
+    = <StepAllChars
+        (e.Alpha) t.Expr (e.Q) s.NextId
+        (e.K1 (s.Id t.NextExpr) e.K2)
+        (e.Branches (s.C s.Id))
+      >;
+
+  /* new */
+  s.C t.NextExpr (e.Alpha) t.Expr (e.Q) s.NextId (e.Known) (e.Branches)
+    = <StepAllChars
+        (e.Alpha) t.Expr
+        (e.Q (s.NextId t.NextExpr))
+        <+ s.NextId 1>
+        (e.Known (s.NextId t.NextExpr))
+        (e.Branches (s.C s.NextId))
+      >;
+}
+
+/**
+* Решение полученной системы через лемму Ардена
+* Eliminate - исключение переменных с конца от X_N до X_O
+* PrepRev - разворот списка уравнений, чтобы идти от последнего к первому
+* Arden - применение леммы Ардена
+* SubstInAll подстановка вычисленной переменной во все оставшиеся уравнения
+*
+* в уравнении мы храним константу и ветки переходов 
+* изначально константа - eps или empty
+*/
+SolveSystem {
+  e.Sys = <Eliminate <PrepRev () e.Sys>>;
+}
+
+PrepRev {
+  (e.Acc) = e.Acc;
+  (e.Acc) (s.Id 1 e.Br) e.Rest 
+        = <PrepRev ((s.Id (('eps')) <BranchToTerms e.Br>) e.Acc) e.Rest>;
+  (e.Acc) (s.Id 0 e.Br) e.Rest 
+        = <PrepRev ((s.Id (('empty')) <BranchToTerms e.Br>) e.Acc) e.Rest>;
+}
+
+BranchToTerms {
+  = ;
+  (s.C s.Target) e.Rest = (('char ' s.C) s.Target) <BranchToTerms e.Rest>;
+}
+
+Eliminate {
+  (0 (t.Const) e.Terms)
+    , <Arden (0 (t.Const) e.Terms)> : (0 (t.Final))
+    = t.Final;
+
+  t.Eq e.Other
+    , <Arden t.Eq> : (s.Id (t.Const) e.Terms)
+    = <Eliminate <SubstInAllEq s.Id (t.Const) (e.Terms) e.Other>>;
+}
+
+/* Группировка петель X_id и применение леммы Ардена: X = A*X | B получим X = A*B */
+Arden {
+  (s.Id (t.Const) e.1 (t.A s.Id) e.2 (t.B s.Id) e.3)
+    = <Arden (s.Id (t.Const) e.1 (<MkOp '|' t.A t.B> s.Id) e.2 e.3)>;
+
+  (s.Id (t.Const) e.1 (t.Loop s.Id) e.2)
+    , <MkIter t.Loop> : t.Star
+    = (s.Id (<MkCat t.Star t.Const>) <MulTerms t.Star e.1 e.2>);
+
+  t.Eq = t.Eq;
+}
+
+MulTerms {
+  t.Pref = ;
+  t.Pref (t.Coeff s.Id) e.Rest = (<MkCat t.Pref t.Coeff> s.Id) <MulTerms t.Pref e.Rest>;
+}
+
+SubstInAllEq {
+  s.Id (t.Const1) (e.Terms1) = ;
+  s.Id (t.Const1) (e.Terms1) (s.Id2 (t.Const) e.1 (t.Coeff s.Id) e.2) e.Rest
+    = <SubstInAllEq s.Id (t.Const1) (e.Terms1)
+        (s.Id2 (<MkOp '|' t.Const <MkCat t.Coeff t.Const1>>) e.1 e.2 <MulTerms t.Coeff e.Terms1>)
+        e.Rest
+      >;
+  s.Id (t.Const1) (e.Terms1) t.Eq e.Rest
+    = t.Eq <SubstInAllEq s.Id (t.Const1) (e.Terms1) e.Rest>;
+}
+
+/* 
+* Печать дерева в регулярку 
+*/
+PrintRegex {
+  ('empty') = 'EMPTY_SET';
+  ('eps') = 'eps';
+  ('char ' s.C) = s.C;
+  ('*' t.R) = <PrintStarArg t.R> '*';
+  ('+' t.L t.R) = <PrintCatArg t.L> <PrintCatArg t.R>;
+  ('|' e.Items) = <PrintAltList e.Items>;
+}
+
+PrintStarArg {
+  ('char ' s.C) = s.C;
+  ('*' t.R) = <PrintStarArg t.R>;
+  t.Other = '(' <PrintRegex t.Other> ')';
+}
+
+PrintCatArg {
+  ('|' e.Items) = '(' <PrintAltList e.Items> ')';
+  t.Other = <PrintRegex t.Other>;
+}
+
+PrintAltList {
+  t.Single = <PrintRegex t.Single>;
+  t.First e.Rest = <PrintRegex t.First> '|' <PrintAltList e.Rest>;
+}
