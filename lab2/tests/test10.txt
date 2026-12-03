@@ -1,0 +1,2 @@
+(((((a|b)*a)<>((a|b)*b))<>(a*b))<>b*a)
+a(aa*|aa*b(aa*|aa*b(b|aa*b)*(|aa*)|b(b|aa*b)*(|aa*))|b(aa*|aa*b(b|aa*b)*(|aa*)|b(b|aa*b)*(|aa*)))|b(a(aa*|aa*b(b|aa*b)*(|aa*)|b(b|aa*b)*(|aa*))|bb*(|a(aa*|aa*b(b|aa*b)*(|aa*)|b(b|aa*b)*(|aa*))))

@@ -1,0 +1,2 @@
+((a* <> (aa)*) <> (aaa)*)
+(aaaaaa)*(a(aaaa|<eps>)|<eps>)
